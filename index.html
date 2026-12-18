@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>馬祖</title>
+    <link rel="icon" href="static/favicon.ico" type="image/x-icon">
+    <style>
+        :root {
+            --zoom: 1.2; /* 放大裁切倍率，1 = 不額外裁切 */
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+        }
+
+        #grid {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            height: 100dvh;
+        }
+
+        /* 位置與大小由 排版() 以百分比設定 */
+        .video-wrapper {
+            position: absolute;
+            overflow: hidden;
+            container-type: size;
+        }
+
+        /* 維持 16:9 並覆蓋整個格子，不留黑邊 */
+        .video-wrapper iframe {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: max(100cqw, 100cqh * 16 / 9);
+            height: max(100cqh, 100cqw * 9 / 16);
+            border: 0;
+            transform: translate(-50%, -50%) scale(var(--zoom));
+        }
+
+        .label {
+            position: absolute;
+            right: 10px;
+            bottom: 10px;
+            padding: 2px 5px;
+            border-radius: 3px;
+            background: rgba(0, 0, 0, 0.3);
+            color: #fff;
+            font-size: 11px;
+            line-height: 1.2;
+            pointer-events: none;
+        }
+
+        #fileWarning {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            padding: 16px 24px;
+            border-radius: 6px;
+            background: #b00020;
+            color: #fff;
+            font-size: 18px;
+            white-space: nowrap;
+        }
+    </style>
+</head>
+
+<body>
+    <main id="grid"></main>
+    <div id="fileWarning" hidden>[錯誤] 請透過 http:// 開啟本頁，直接開啟檔案會出現 YouTube 錯誤 153</div>
+
+    <script>
+        const u2html = "https://www.youtube.com/embed/";
+
+        // 可填 1～9 支，由左到右、由上到下排列；空字串會自動略過
+        const 地名 = [
+            "花蓮六十石山", "花蓮赤柯山",  "台東三仙台",
+            "花蓮七星潭1",  "花蓮七星潭2", "花蓮吉安",
+            "花蓮忘憂亭",   "花蓮吉安",    "花蓮鯉魚潭"
+        ];
+        const array = [
+            "DliL9uMtPrI", "5GTFLN9gZrc", "X_fchztvqI0",
+            "qg-aHp2mvS8", "j3l32VFi5M8", "OQnwVN5lzsk",
+            "aWIeVanMFD0", "OQnwVN5lzsk", "aaKOV4qkDHw",
+        ];
+        const 影片 = array
+            .map((id, idx) => ({ id, name: 地名[idx] || "" }))
+            .filter((v) => v.id);
+        if (!影片.length) console.error("[錯誤] array 沒有任何影片 ID");
+
+        // YouTube 需要 HTTP Referer，file:// 不會送出
+        const 是本機檔案 = location.protocol === "file:";
+        if (是本機檔案) {
+            document.getElementById("fileWarning").hidden = false;
+            console.error("[錯誤] 目前以 file:// 開啟，YouTube 會回報錯誤 153");
+        }
+
+        // 設置影片連結和地名標籤
+        const grid = document.getElementById("grid");
+        影片.forEach(({ id, name }, idx) => {
+            const cell = document.createElement("div");
+            cell.className = "video-wrapper";
+
+            const iframe = document.createElement("iframe");
+            iframe.id = "u" + idx;
+            iframe.title = name;
+            iframe.allow = "autoplay; encrypted-media";
+            iframe.referrerPolicy = "strict-origin-when-cross-origin";
+            if (!是本機檔案) {
+                iframe.src = `${u2html}${id}?enablejsapi=1&autoplay=1&mute=1&playsinline=1&rel=0`;
+            }
+
+            const label = document.createElement("div");
+            label.className = "label";
+            label.textContent = name;
+
+            cell.append(iframe, label);
+            grid.appendChild(cell);
+        });
+
+        // 挑出裁切最少的列數，回傳每列的影片數，例如 5 支 → [3, 2]
+        function 計算版面(總數, 寬, 高) {
+            let 最佳 = { 分數: 0, 每列: [] };
+            for (let 列數 = 1; 列數 <= 總數; 列數++) {
+                const 每列 = Array.from({ length: 列數 }, (_, r) => Math.floor(總數 / 列數) + (r < 總數 % 列數 ? 1 : 0));
+                // 分數：各列影片可見比例的平均，1 代表完全不裁切
+                const 分數 = 每列.reduce((sum, 欄數) => {
+                    const 比例 = (寬 / 欄數) / (高 / 列數) / (16 / 9);
+                    return sum + Math.min(比例, 1 / 比例);
+                }, 0) / 列數;
+                if (分數 > 最佳.分數 + 1e-9) 最佳 = { 分數, 每列 };
+            }
+            return 最佳.每列;
+        }
+
+        // 只改樣式、不搬移節點，避免影片重新載入
+        function 排版() {
+            const 每列 = 計算版面(影片.length, grid.clientWidth, grid.clientHeight);
+            let idx = 0;
+            每列.forEach((欄數, r) => {
+                for (let c = 0; c < 欄數; c++) {
+                    Object.assign(grid.children[idx++].style, {
+                        left: `${c * 100 / 欄數}%`,
+                        top: `${r * 100 / 每列.length}%`,
+                        width: `${100 / 欄數}%`,
+                        height: `${100 / 每列.length}%`,
+                    });
+                }
+            });
+        }
+
+        window.addEventListener("resize", 排版);
+        排版();
+
+        function onYouTubeIframeAPIReady() {
+            if (是本機檔案) return;
+            影片.forEach(({ id, name }, idx) => {
+                new YT.Player("u" + idx, {
+                    events: {
+                        onReady: onPlayerReady,
+                        onError: (event) => console.error(`[錯誤] ${name}（${id}）無法播放，代碼：${event.data}`),
+                    },
+                });
+            });
+        }
+
+        function onPlayerReady(event) {
+            event.target.mute();
+            event.target.playVideo();
+        }
+    </script>
+    <script src="https://www.youtube.com/iframe_api"></script>
+</body>
+
+</html>
